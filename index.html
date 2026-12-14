@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<title>Offline Math Markdown Renderer (slash commands)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<!--
+  KaTeX, for the formulas.
+
+  From a CDN rather than bundled: the fonts are most of a megabyte, and this page is served
+  over the network anyway. If it never arrives, a formula shows as its own source in
+  monospace and is upgraded in place when the script does load.
+-->
+<link rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+      crossorigin="anonymous">
+<script id="katexScript"
+        defer
+        src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+        crossorigin="anonymous"></script>
+
+<style>
+  /* The layout of the original page, unchanged. */
+  :root{
+    --base-font: 1.05rem;
+    --math-font-size: 1.4rem;
+  }
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+    max-width: 920px;
+    margin: 30px auto;
+    padding: 20px;
+    line-height: 1.5;
+    color: #111;
+  }
+  h2 { margin-top: 0; }
+  textarea {
+    width: 100%;
+    height: 180px;
+    font-size: 0.98rem;
+    padding: 10px;
+    box-sizing: border-box;
+    margin-bottom: 18px;
+    resize: vertical;
+    font-family: monospace;
+    white-space: pre;
+  }
+  #output {
+    font-size: var(--base-font);
+    border: 1px solid #d0d0d0;
+    padding: 14px;
+    background: #fff;
+    min-height: 120px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .math-block { display: block; text-align: center; margin: 10px 0; overflow-x: auto; }
+
+  /* Formulas sit a little larger than the prose around them, which is what the original
+     page did by setting its whole output to the math size. */
+  .katex { font-size: 1.3em; }
+  .math-block .katex { font-size: 1.45em; }
+
+  /* Markdown blocks, so a reply reads like a page rather than a wall. */
+  #output p { margin: 0 0 10px; }
+  #output p:last-child { margin-bottom: 0; }
+  #output h1, #output h2, #output h3, #output h4 { margin: 14px 0 6px; font-size: 1.1rem; }
+  #output ul, #output ol { margin: 0 0 10px; padding-left: 24px; }
+  #output li { margin: 2px 0; }
+  #output pre {
+    background: #f6f6f6;
+    border: 1px solid #e2e2e2;
+    padding: 10px 12px;
+    overflow-x: auto;
+    font-size: 0.9rem;
+    margin: 0 0 10px;
+  }
+  #output code { font-family: Consolas, monospace; font-size: 0.95em; }
+  #output pre code { font-size: 1em; }
+  #output blockquote {
+    margin: 0 0 10px;
+    padding-left: 12px;
+    border-left: 3px solid #d0d0d0;
+    color: #444;
+  }
+  #output table { border-collapse: collapse; margin: 0 0 10px; }
+  #output th, #output td { border: 1px solid #d0d0d0; padding: 4px 9px; }
+  #output th { background: #f6f6f6; }
+  #output hr { border: none; border-top: 1px solid #d0d0d0; margin: 14px 0; }
+
+  .math-pending {
+    font-family: Consolas, monospace;
+    font-size: 0.95em;
+    color: #555;
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+
+<textarea id="mathInput" placeholder="Ð’ÑŠÐ²ÐµÐ´Ð¸ Ñ„Ð¾Ñ€Ð¼ÑƒÐ»Ð¸Ñ‚Ðµ Ñ‚ÑƒÐº..." spellcheck="false" autocomplete="off"></textarea>
+<div id="output" aria-live="polite"></div>
+
+<script>
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** Escape a value destined for an attribute rather than for text content. */
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/**
+ * Inline markdown: code spans, links, bold, italic, strikethrough.
+ *
+ * Code spans are split out first so nothing inside them is read as emphasis.
+ * Without that, a path like `a_b_c` came out as a_b<em>c</em>.
+ */
+/**
+ * Maths, as DeepSeek writes it: `\( â€¦ \)` inline, `\[ â€¦ \]` for a display block, and
+ * `$$ â€¦ $$` accepted as well.
+ *
+ * The delimiters have to be lifted out BEFORE markdown runs. TeX is full of characters
+ * markdown claims - `*` for multiplication, `_` for subscripts, `\` for its own commands -
+ * so emphasis and escaping would chew the formula before KaTeX ever saw it. Each span
+ * becomes a placeholder and the rendered maths is substituted back at the end, which is the
+ * same trick the code spans use and for the same reason.
+ */
+const MATH_SENTINEL = "\u0000";
+
+/** Render one formula, or its source if KaTeX is not available. */
+function mathHtml(tex, display) {
+  const source = String(tex ?? "").trim();
+  if (!source) return "";
+  const katex = window.katex;
+  if (!katex || typeof katex.renderToString !== "function") {
+    // Still loading, or blocked. Keep the source visible and remember it, so it can be
+    // upgraded in place the moment KaTeX arrives.
+    const tag = display ? "div" : "span";
+    return `<${tag} class="math-pending" data-tex="${escapeAttr(source)}" data-display="${display ? 1 : 0}">` +
+      `${escapeHtml(source)}</${tag}>`;
+  }
+  try {
+    return katex.renderToString(source, {
+      displayMode: !!display,
+      throwOnError: false,
+      strict: "ignore",
+      trust: false,
+      output: "html",
+    });
+  } catch (e) {
+    // Malformed TeX is not worth an exception; show what was written.
+    return `<span class="math-pending">${escapeHtml(source)}</span>`;
+  }
+}
+
+/** A display formula as its own block. */
+function mathBlockHtml(tex) {
+  if (!String(tex ?? "").trim()) return "";
+  return `<div class="math-block">${mathHtml(tex, true)}</div>`;
+}
+
+/** Replace maths that was rendered before KaTeX loaded. */
+function upgradePendingMath() {
+  if (!window.katex) return;
+  for (const node of document.querySelectorAll(".math-pending[data-tex]")) {
+    const tex = node.getAttribute("data-tex") || "";
+    const display = node.getAttribute("data-display") === "1";
+    const holder = document.createElement("div");
+    holder.innerHTML = mathHtml(tex, display);
+    const replacement = holder.firstElementChild;
+    if (replacement) node.replaceWith(replacement);
+  }
+}
+
+(function watchKatex() {
+  const script = document.getElementById("katexScript");
+  if (!script) return;
+  if (window.katex) { upgradePendingMath(); return; }
+  script.addEventListener("load", upgradePendingMath);
+})();
+
+/**
+ * Lift inline maths out of a run of text.
+ *
+ * `\[ â€¦ \]` and `$$ â€¦ $$` are display in principle, but one can appear mid-sentence; here
+ * it is treated as inline so it still renders rather than being left as literal text.
+ */
+function extractInlineMath(text) {
+  const items = [];
+  let out = String(text ?? "");
+  out = out.replace(/\\\(([\s\S]*?)\\\)/g, (m, body) => {
+    items.push(body);
+    return `${MATH_SENTINEL}M${items.length - 1}${MATH_SENTINEL}`;
+  });
+  out = out.replace(/\\\[([\s\S]*?)\\\]/g, (m, body) => {
+    items.push(body);
+    return `${MATH_SENTINEL}M${items.length - 1}${MATH_SENTINEL}`;
+  });
+  out = out.replace(/\$\$([\s\S]*?)\$\$/g, (m, body) => {
+    items.push(body);
+    return `${MATH_SENTINEL}M${items.length - 1}${MATH_SENTINEL}`;
+  });
+  return { text: out, items };
+}
+
+function renderInline(raw) {
+  const source = String(raw ?? "");
+  const SENTINEL = MATH_SENTINEL;
+
+  // 1. Lift the code spans out, leaving a sentinel behind.
+  //
+  // A placeholder rather than a split, because emphasis may OPEN before a code span and
+  // CLOSE after it: **`something`**. Splitting first put the two asterisk runs in
+  // different pieces, where they could never pair, so the stars showed literally.
+  //
+  // Code comes out BEFORE maths, so a `\(x\)` inside backticks stays literal.
+  const codes = [];
+  const withoutCode = source.replace(/(`+)([\s\S]*?)\1/g, (whole, ticks, body) => {
+    codes.push(`<code>${escapeHtml(body)}</code>`);
+    return `${SENTINEL}C${codes.length - 1}${SENTINEL}`;
+  });
+
+  // 2. Lift the maths out, for the same reason: markdown would eat the formula.
+  const maths = extractInlineMath(withoutCode);
+
+  // 3. Emphasis, links and strikethrough over the whole string.
+  let s = escapeHtml(maths.text);
+
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (whole, label, href) => {
+    // Only schemes that cannot execute script are allowed through.
+    const safe = /^(https?:\/\/|mailto:|\/|#)/i.test(href) ? href : "#";
+    return `<a href="${escapeAttr(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+
+  // Bold and italic may now contain a placeholder, which is why their bodies accept any
+  // character except the marker itself rather than excluding the sentinel.
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  // The guard excludes word characters so snake_case_names survive.
+  s = s.replace(/(^|[^_\w])_([^_\n]+)_/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+
+  // 4. Put the maths back, then the code spans.
+  s = s.replace(new RegExp(`${SENTINEL}M(\\d+)${SENTINEL}`, "g"),
+    (m, idx) => mathHtml(maths.items[Number(idx)], false));
+  return s.replace(new RegExp(`${SENTINEL}C(\\d+)${SENTINEL}`, "g"), (m, idx) => codes[Number(idx)] || "");
+}
+
+const MD_FENCE_RE   = /^\s{0,3}(`{3,})([^\n]*)$/;
+const MD_HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const MD_HR_RE      = /^\s{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const MD_UL_RE      = /^\s{0,3}[-*+]\s+(.*)$/;
+const MD_OL_RE      = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
+const MD_QUOTE_RE   = /^\s{0,3}>\s?(.*)$/;
+
+function splitTableRow(line) {
+  let s = String(line).trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").map((c) => c.trim());
+}
+
+/** The row of dashes under a table header: |---|:---:|---:| */
+function isTableSeparator(line) {
+  if (!line || line.indexOf("|") < 0 || line.indexOf("-") < 0) return false;
+  const cells = splitTableRow(line);
+  if (!cells.length) return false;
+  return cells.every((c) => /^:?-{1,}:?$/.test(c));
+}
+
+function tableAlignment(cell) {
+  const left = cell.startsWith(":");
+  const right = cell.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return "";
+}
+
+/**
+ * Parse markdown into one HTML string per top-level block.
+ *
+ * Blocks rather than one blob, because the streaming renderer diffs them: a
+ * paragraph that is finished is written to the DOM once and never touched
+ * again, so only the block still being typed is re-rendered per frame.
+ *
+ * Handles fenced code, ATX headings, horizontal rules, tables, blockquotes,
+ * ordered and unordered lists, and paragraphs. Everything else falls through
+ * to a paragraph, so no input is dropped.
+ */
+function renderMarkdownBlocks(text) {
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (!line.trim()) { i++; continue; }
+
+    // ---- fenced code -------------------------------------------------------
+    const fence = line.match(MD_FENCE_RE);
+    if (fence) {
+      const ticks = fence[1];
+      const lang = fence[2].trim();
+      const closeRe = new RegExp("^\\s{0,3}`{" + ticks.length + ",}\\s*$");
+      i++;
+      const buf = [];
+      while (i < lines.length && !closeRe.test(lines[i])) {
+        buf.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const cls = lang ? ` class="language-${escapeAttr(lang.split(/\s+/)[0])}"` : "";
+      blocks.push(`<pre><code${cls}>${escapeHtml(buf.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    // ---- display maths -----------------------------------------------------
+    //
+    // Handled here rather than in renderInline so a fenced code block keeps its `$$` and
+    // `\[` literally: the fence branch above has already claimed those lines.
+    //
+    // Both shapes occur - the delimiters on one line, or opening on its own line with the
+    // formula below - so the closing delimiter is searched for per line and then across
+    // lines to the end of the block.
+    const mathOpen = line.match(/^\s{0,3}(\$\$|\\\[)\s*(.*)$/);
+    if (mathOpen) {
+      const closing = mathOpen[1] === "$$" ? /\$\$/ : /\\\]/;
+      const rest = mathOpen[2];
+      const sameLine = rest.search(closing);
+      i++;
+      let body;
+      if (sameLine >= 0) {
+        body = rest.slice(0, sameLine);
+      } else {
+        const buf = [rest];
+        while (i < lines.length && lines[i].search(closing) < 0) { buf.push(lines[i]); i++; }
+        if (i < lines.length) { buf.push(lines[i].slice(0, lines[i].search(closing))); i++; }
+        body = buf.join("\n");
+      }
+      blocks.push(mathBlockHtml(body));
+      continue;
+    }
+
+    // ---- heading -----------------------------------------------------------
+    const heading = line.match(MD_HEADING_RE);
+    if (heading) {
+      const level = heading[1].length;
+      blocks.push(`<h${level}>${renderInline(heading[2])}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    // ---- horizontal rule ---------------------------------------------------
+    if (MD_HR_RE.test(line)) { blocks.push("<hr>"); i++; continue; }
+
+    // ---- table -------------------------------------------------------------
+    // A table is only recognised once its second row is present, so a header
+    // row that arrives before its separator renders as text for one frame and
+    // then snaps into a table. That is better than guessing at the columns.
+    if (line.indexOf("|") >= 0 && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const header = splitTableRow(line);
+      const align = splitTableRow(lines[i + 1]).map(tableAlignment);
+      i += 2;
+
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].indexOf("|") >= 0) {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+
+      const head = header.map((c, n) =>
+        `<th${align[n] ? ` style="text-align:${align[n]}"` : ""}>${renderInline(c)}</th>`
+      ).join("");
+
+      const body = rows.map((r) => "<tr>" + header.map((_, n) =>
+        `<td${align[n] ? ` style="text-align:${align[n]}"` : ""}>${renderInline(r[n] ?? "")}</td>`
+      ).join("") + "</tr>").join("");
+
+      blocks.push(
+        `<div class="md-table-wrap"><table><thead><tr>${head}</tr></thead>` +
+        (body ? `<tbody>${body}</tbody>` : "") +
+        `</table></div>`
+      );
+      continue;
+    }
+
+    // ---- blockquote --------------------------------------------------------
+    if (MD_QUOTE_RE.test(line)) {
+      const buf = [];
+      while (i < lines.length && MD_QUOTE_RE.test(lines[i])) {
+        buf.push(lines[i].match(MD_QUOTE_RE)[1]);
+        i++;
+      }
+      blocks.push(`<blockquote>${renderMarkdownBlocks(buf.join("\n")).join("")}</blockquote>`);
+      continue;
+    }
+
+    // ---- unordered list ----------------------------------------------------
+    if (MD_UL_RE.test(line)) {
+      const items = [];
+      while (i < lines.length && MD_UL_RE.test(lines[i])) {
+        items.push(lines[i].match(MD_UL_RE)[1]);
+        i++;
+      }
+      blocks.push("<ul>" + items.map((t) => `<li>${renderInline(t)}</li>`).join("") + "</ul>");
+      continue;
+    }
+
+    // ---- ordered list ------------------------------------------------------
+    if (MD_OL_RE.test(line)) {
+      const first = lines[i].match(MD_OL_RE);
+      const start = Number(first[1]) || 1;
+      const items = [];
+      while (i < lines.length && MD_OL_RE.test(lines[i])) {
+        items.push(lines[i].match(MD_OL_RE)[2]);
+        i++;
+      }
+      const attr = start !== 1 ? ` start="${start}"` : "";
+      blocks.push(`<ol${attr}>` + items.map((t) => `<li>${renderInline(t)}</li>`).join("") + "</ol>");
+      continue;
+    }
+
+    // ---- paragraph ---------------------------------------------------------
+    const buf = [];
+    while (i < lines.length) {
+      const l = lines[i];
+      if (!l.trim()) break;
+      if (MD_FENCE_RE.test(l) || MD_HEADING_RE.test(l) || MD_HR_RE.test(l) ||
+          MD_UL_RE.test(l) || MD_OL_RE.test(l) || MD_QUOTE_RE.test(l)) break;
+      if (l.indexOf("|") >= 0 && i + 1 < lines.length && isTableSeparator(lines[i + 1])) break;
+      buf.push(l);
+      i++;
+    }
+    if (!buf.length) { i++; continue; }   // never stall on an unmatched line
+    blocks.push(`<p>${renderInline(buf.join("\n")).replace(/\n/g, "<br>")}</p>`);
+  }
+
+  return blocks;
+}
+
+function renderMarkdown(text) {
+  return renderMarkdownBlocks(text).join("");
+}
+
+
+
+/* =============================================================================
+   Slash commands
+   ============================================================================= */
+
+/**
+ * `/` means the same as `\` for everything TeX cares about.
+ *
+ * Two forms, matching the shorthand this page is named after:
+ *
+ *   /(x^2/)   inline            is   \(x^2\)
+ *   /[x^2]/   display           is   \[x^2\]
+ *   /frac{a}{b}                 is   \frac{a}{b}
+ *
+ * Only names that are real TeX commands are rewritten. Without that guard a sentence like
+ * "a/b" would become "a\b" and render as an unknown command in red, and a URL would be
+ * mangled - neither of which the writer asked for.
+ */
+const SLASH_COMMANDS = new Set(`
+  alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu
+  xi omicron pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega
+  Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
+  cdot cdotp times div pm mp infty partial nabla forall exists nexists emptyset varnothing
+  in notin ni subset subseteq supset supseteq cap cup setminus land lor neg lnot oplus otimes
+  perp angle parallel approx neq ne equiv leq le geq ge propto sim simeq cong to rightarrow
+  leftarrow uparrow downarrow Rightarrow Leftarrow leftrightarrow Leftrightarrow mapsto
+  implies iff updownarrow nearrow searrow swarrow nwarrow star ast circ bullet top bot
+  vdash proves models therefore because aleph imath jmath Re Im wp ell hbar dagger ddagger
+  prime degree
+  frac dfrac tfrac cfrac sqrt root sum prod int iint iiint oint lim limsup liminf max min
+  sup inf det gcd log ln lg exp sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh
+  bmod pmod mod left right middle big Big bigg Bigg overline underline hat bar vec dot ddot
+  tilde widehat widetilde overbrace underbrace binom choose atop quad qquad space hspace
+  vspace text textbf textit texttt mathbf mathrm mathit mathbb mathcal mathfrak mathsf
+  mathtt operatorname displaystyle textstyle limits nolimits langle rangle lfloor rfloor
+  lceil rceil lvert rvert lbrace rbrace vert Vert mid ldots cdots dots vdots ddots
+  cases matrix pmatrix bmatrix vmatrix Vmatrix aligned gathered split begin end nonumber
+  tag notag color hline cline
+`.trim().split(/\s+/));
+
+/** Rewrite the slash shorthand into the TeX our renderer already understands. */
+function normalizeSlashMath(text) {
+  let out = String(text ?? "");
+
+  // Delimiters first, and only when both ends are present: a lone "/(x" is left alone
+  // rather than half-converted into something that can never close.
+  out = out.replace(/\/\(([\s\S]*?)\/\)/g, (m, body) => `\\(${body}\\)`);
+  out = out.replace(/\/\[([\s\S]*?)\]\//g, (m, body) => `\\[${body}\\]`);
+
+  // Then command names, guarded by the list above.
+  out = out.replace(/\/([A-Za-z]+)/g, (whole, name) =>
+    SLASH_COMMANDS.has(name) ? "\\" + name : whole);
+
+  return out;
+}
+
+/* =============================================================================
+   The page
+   ============================================================================= */
+
+const inputEl = document.getElementById("mathInput");
+const outEl = document.getElementById("output");
+
+/** Where the draft lives. Bump the suffix if the format ever changes. */
+const STORAGE_KEY = "formula-renderer:input:v1";
+
+function renderAll() {
+  const raw = inputEl.value;
+  try {
+    outEl.innerHTML = renderMarkdown(normalizeSlashMath(raw));
+  } catch (e) {
+    outEl.innerHTML = `<div class="math-pending">Error: ${escapeHtml(String(e && e.message))}</div>`;
+  }
+}
+
+let saveTimer = 0;
+/** Persist as you type, but not on every keystroke. */
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { localStorage.setItem(STORAGE_KEY, inputEl.value); } catch (e) { /* private mode */ }
+  }, 250);
+}
+
+/** Read the saved draft, tolerating a storage that refuses to be read. */
+function loadSaved() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved != null) inputEl.value = saved;
+  } catch (e) { /* private mode, or storage disabled */ }
+}
+
+inputEl.addEventListener("input", () => {
+  renderAll();
+  scheduleSave();
+});
+
+// A last write on the way out, for the last few characters typed inside the debounce.
+window.addEventListener("pagehide", () => {
+  try { localStorage.setItem(STORAGE_KEY, inputEl.value); } catch (e) {}
+});
+window.addEventListener("beforeunload", () => {
+  try { localStorage.setItem(STORAGE_KEY, inputEl.value); } catch (e) {}
+});
+
+loadSaved();
+renderAll();
+
+// If KaTeX arrived after the first render, the formulas are placeholders until now.
+if (typeof upgradePendingMath === "function") {
+  window.addEventListener("load", () => { upgradePendingMath(); });
+}
+
+</script>
+</body>
+</html>
