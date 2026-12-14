@@ -161,9 +161,24 @@ const MATH_SENTINEL = "\u0000";
     return html.replace(GREEK_RE, '<span class="greek-plain">$1</span>');
   }
 
+/**
+ * TeX's two phis, the other way round.
+ *
+ * LaTeX maps \phi to the stroked form (ϕ) and \varphi to the loopy one (φ).
+ * The page this one replaces used the loopy form for its single phi, so the two names are
+ * swapped before rendering: \phi draws φ, \varphi draws ϕ. Both still exist and still
+ * differ - only which name asks for which shape has changed.
+ */
+function swapPhis(tex) {
+  return String(tex ?? "")
+    .replace(/\\varphi\b/g, "\u0000VARPHI\u0000")
+    .replace(/\\phi\b/g, "\\varphi")
+    .replace(/\u0000VARPHI\u0000/g, "\\phi");
+}
+
 /** Render one formula, or its source if KaTeX is not available. */
 function mathHtml(tex, display) {
-  const source = String(tex ?? "").trim();
+  const source = swapPhis(tex).trim();
   if (!source) return "";
   const katex = window.katex;
   if (!katex || typeof katex.renderToString !== "function") {
