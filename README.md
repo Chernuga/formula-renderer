@@ -15,9 +15,10 @@ $5 and $10                    plain text    ->  left alone
 Everything is rendered with KaTeX, and the page is markdown-aware - headings, lists,
 code fences, tables and blockquotes all work around the formulas.
 
-`/phi` is rewritten to `\varphi` before it reaches KaTeX, so the slash form draws the
-loopy phi. Writing `\phi` directly still asks for TeX's own stroked form - the alias
-applies to the slash spelling only, the same way `/` is rewritten to `\` everywhere
+`/phi` and `/epsilon` are rewritten to `\varphi` and `\varepsilon` before they reach
+KaTeX, so the slash forms draw the shapes the words usually mean: the loopy phi and the
+plain epsilon. Writing `\phi` or `\epsilon` still asks for TeX's own stroked forms - the
+aliases apply to the slash spelling only, the same way `/` is rewritten to `\` everywhere
 else.
 
 The draft is kept in `localStorage`, so a formula survives a reload, a closed tab and a

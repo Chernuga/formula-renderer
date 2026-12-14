@@ -499,13 +499,13 @@ const SLASH_COMMANDS = new Set(`
 /**
  * Names that stand for a different TeX command than their own spelling.
  *
- * Both phis exist in TeX and they are the other way round from what the words suggest:
- * \phi is the stroked form and \varphi the loopy one. The page this replaces used the
- * loopy form for its single "phi", so the slash form is pointed at it - the same kind of
- * rewrite as / to \, applied to one name. Typing \phi still asks KaTeX for its own phi,
- * untouched: only /phi is redirected.
+ * TeX's ordinary name is sometimes the shape nobody means. Its \epsilon is the stroked
+ * form (U+03F5) and \varepsilon the plain letter (U+03B5); its \phi is the stroked form and
+ * \varphi the loopy one. The page this replaces used the plain letter and the loopy phi for
+ * the words "epsilon" and "phi", so the slash forms are pointed at those - the same kind of
+ * rewrite as / to \, applied to a couple of names. Typing \epsilon or \phi still asks KaTeX
  */
-const SLASH_ALIASES = { phi: "varphi" };
+const SLASH_ALIASES = { phi: "varphi", epsilon: "varepsilon" };
 
 /** Rewrite the slash shorthand into the TeX our renderer already understands. */
 function normalizeSlashMath(text) {
