@@ -56,6 +56,15 @@
     word-break: break-word;
   }
 
+  /* Greek, upright in the page font rather than KaTeX's slanted math face.
+     A hair smaller than the surrounding maths: Arial's lowercase sits larger on the
+     baseline than the math font's, and at the same size the letters looked oversized. */
+  .greek-plain {
+    font-family: Arial, Helvetica, sans-serif;
+    font-style: normal;
+    font-weight: normal;
+    font-size: 0.94em;
+  }
   .math-block { display: block; text-align: center; margin: 10px 0; overflow-x: auto; }
 
   /* Formulas sit a little larger than the prose around them, which is what the original
@@ -100,7 +109,7 @@
 </head>
 <body>
 
-<textarea id="mathInput" placeholder="Ð’ÑŠÐ²ÐµÐ´Ð¸ Ñ„Ð¾Ñ€Ð¼ÑƒÐ»Ð¸Ñ‚Ðµ Ñ‚ÑƒÐº..." spellcheck="false" autocomplete="off"></textarea>
+<textarea id="mathInput" placeholder="Въведи формулите тук..." spellcheck="false" autocomplete="off"></textarea>
 <div id="output" aria-live="polite"></div>
 
 <script>
@@ -124,8 +133,8 @@ function escapeAttr(s) {
  * Without that, a path like `a_b_c` came out as a_b<em>c</em>.
  */
 /**
- * Maths, as DeepSeek writes it: `\( â€¦ \)` inline, `\[ â€¦ \]` for a display block, and
- * `$$ â€¦ $$` accepted as well.
+ * Maths, as DeepSeek writes it: `\( ... \)` inline, `\[ ... \]` for a display block, and
+ * `$$ ... $$` accepted as well.
  *
  * The delimiters have to be lifted out BEFORE markdown runs. TeX is full of characters
  * markdown claims - `*` for multiplication, `_` for subscripts, `\` for its own commands -
@@ -134,6 +143,23 @@ function escapeAttr(s) {
  * same trick the code spans use and for the same reason.
  */
 const MATH_SENTINEL = "\u0000";
+  /**
+   * Greek, in the page's own typeface.
+   *
+   * KaTeX sets greek in its math font, which is slanted and serifed. The original page
+   * rendered greek as plain Unicode in Arial, and that is the look to keep - so every greek
+   * character KaTeX emits is wrapped in a span that puts it back in the page font, upright.
+   * Only the character is wrapped; KaTeX's spacing and metrics are untouched, so the formula
+   * still lays out exactly as the renderer decided it should.
+   *
+   * The range covers the letters, the variants TeX distinguishes (\varphi, \varepsilon,
+   * \vartheta, \varrho, \varsigma, \varkappa and the symbol forms) and their archaic forms.
+   */
+  const GREEK_RE = /([\u0391-\u03C9\u03D1\u03D5\u03D6\u03F0\u03F1\u03F4\u03F5\u03F6\u03F7-\u03FF])/g;
+
+  function plainGreek(html) {
+    return html.replace(GREEK_RE, '<span class="greek-plain">$1</span>');
+  }
 
 /** Render one formula, or its source if KaTeX is not available. */
 function mathHtml(tex, display) {
@@ -148,13 +174,13 @@ function mathHtml(tex, display) {
       `${escapeHtml(source)}</${tag}>`;
   }
   try {
-    return katex.renderToString(source, {
+    return plainGreek(katex.renderToString(source, {
       displayMode: !!display,
       throwOnError: false,
       strict: "ignore",
       trust: false,
       output: "html",
-    });
+    }));
   } catch (e) {
     // Malformed TeX is not worth an exception; show what was written.
     return `<span class="math-pending">${escapeHtml(source)}</span>`;
@@ -190,7 +216,7 @@ function upgradePendingMath() {
 /**
  * Lift inline maths out of a run of text.
  *
- * `\[ â€¦ \]` and `$$ â€¦ $$` are display in principle, but one can appear mid-sentence; here
+ * `\[ ... \]` and `$$ ... $$` are display in principle, but one can appear mid-sentence; here
  * it is treated as inline so it still renders rather than being left as literal text.
  */
 function extractInlineMath(text) {
@@ -475,7 +501,10 @@ function renderMarkdown(text) {
 const SLASH_COMMANDS = new Set(`
   alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu
   xi omicron pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega
-  Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
+  Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho
+  Sigma Tau Upsilon Phi Chi Psi Omega
+  varepsilon vartheta varkappa varphi varrho varsigma varpi varGamma varDelta varTheta
+  varLambda varXi varPi varSigma varUpsilon varPhi varPsi varOmega
   cdot cdotp times div pm mp infty partial nabla forall exists nexists emptyset varnothing
   in notin ni subset subseteq supset supseteq cap cup setminus land lor neg lnot oplus otimes
   perp angle parallel approx neq ne equiv leq le geq ge propto sim simeq cong to rightarrow
