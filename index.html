@@ -56,15 +56,6 @@
     word-break: break-word;
   }
 
-  /* Greek, upright in the page font rather than KaTeX's slanted math face.
-     A hair smaller than the surrounding maths: Arial's lowercase sits larger on the
-     baseline than the math font's, and at the same size the letters looked oversized. */
-  .greek-plain {
-    font-family: Arial, Helvetica, sans-serif;
-    font-style: normal;
-    font-weight: normal;
-    font-size: 0.94em;
-  }
   .math-block { display: block; text-align: center; margin: 10px 0; overflow-x: auto; }
 
   /* Formulas sit a little larger than the prose around them, which is what the original
@@ -143,42 +134,9 @@ function escapeAttr(s) {
  * same trick the code spans use and for the same reason.
  */
 const MATH_SENTINEL = "\u0000";
-  /**
-   * Greek, in the page's own typeface.
-   *
-   * KaTeX sets greek in its math font, which is slanted and serifed. The original page
-   * rendered greek as plain Unicode in Arial, and that is the look to keep - so every greek
-   * character KaTeX emits is wrapped in a span that puts it back in the page font, upright.
-   * Only the character is wrapped; KaTeX's spacing and metrics are untouched, so the formula
-   * still lays out exactly as the renderer decided it should.
-   *
-   * The range covers the letters, the variants TeX distinguishes (\varphi, \varepsilon,
-   * \vartheta, \varrho, \varsigma, \varkappa and the symbol forms) and their archaic forms.
-   */
-  const GREEK_RE = /([\u0391-\u03C9\u03D1\u03D5\u03D6\u03F0\u03F1\u03F4\u03F5\u03F6\u03F7-\u03FF])/g;
-
-  function plainGreek(html) {
-    return html.replace(GREEK_RE, '<span class="greek-plain">$1</span>');
-  }
-
-/**
- * TeX's two phis, the other way round.
- *
- * LaTeX maps \phi to the stroked form (ϕ) and \varphi to the loopy one (φ).
- * The page this one replaces used the loopy form for its single phi, so the two names are
- * swapped before rendering: \phi draws φ, \varphi draws ϕ. Both still exist and still
- * differ - only which name asks for which shape has changed.
- */
-function swapPhis(tex) {
-  return String(tex ?? "")
-    .replace(/\\varphi\b/g, "\u0000VARPHI\u0000")
-    .replace(/\\phi\b/g, "\\varphi")
-    .replace(/\u0000VARPHI\u0000/g, "\\phi");
-}
-
 /** Render one formula, or its source if KaTeX is not available. */
 function mathHtml(tex, display) {
-  const source = swapPhis(tex).trim();
+  const source = String(tex ?? "").trim();
   if (!source) return "";
   const katex = window.katex;
   if (!katex || typeof katex.renderToString !== "function") {
@@ -189,13 +147,13 @@ function mathHtml(tex, display) {
       `${escapeHtml(source)}</${tag}>`;
   }
   try {
-    return plainGreek(katex.renderToString(source, {
+    return katex.renderToString(source, {
       displayMode: !!display,
       throwOnError: false,
       strict: "ignore",
       trust: false,
       output: "html",
-    }));
+    });
   } catch (e) {
     // Malformed TeX is not worth an exception; show what was written.
     return `<span class="math-pending">${escapeHtml(source)}</span>`;
@@ -538,6 +496,17 @@ const SLASH_COMMANDS = new Set(`
   tag notag color hline cline
 `.trim().split(/\s+/));
 
+/**
+ * Names that stand for a different TeX command than their own spelling.
+ *
+ * Both phis exist in TeX and they are the other way round from what the words suggest:
+ * \phi is the stroked form and \varphi the loopy one. The page this replaces used the
+ * loopy form for its single "phi", so the slash form is pointed at it - the same kind of
+ * rewrite as / to \, applied to one name. Typing \phi still asks KaTeX for its own phi,
+ * untouched: only /phi is redirected.
+ */
+const SLASH_ALIASES = { phi: "varphi" };
+
 /** Rewrite the slash shorthand into the TeX our renderer already understands. */
 function normalizeSlashMath(text) {
   let out = String(text ?? "");
@@ -548,8 +517,11 @@ function normalizeSlashMath(text) {
   out = out.replace(/\/\[([\s\S]*?)\]\//g, (m, body) => `\\[${body}\\]`);
 
   // Then command names, guarded by the list above.
-  out = out.replace(/\/([A-Za-z]+)/g, (whole, name) =>
-    SLASH_COMMANDS.has(name) ? "\\" + name : whole);
+  out = out.replace(/\/([A-Za-z]+)/g, (whole, name) => {
+    // A few names stand for a different command than their own spelling.
+    const target = SLASH_ALIASES[name] || name;
+    return SLASH_COMMANDS.has(target) ? "\\" + target : whole;
+  });
 
   return out;
 }
